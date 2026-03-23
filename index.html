@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Batch MHRA 4th Ed Citation Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .glass {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(229, 231, 235, 0.5);
+        }
+        .mhra-font {
+            font-family: 'Georgia', serif;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade { animation: fadeIn 0.3s ease-out forwards; }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-800">
+
+    <div class="max-w-4xl mx-auto px-4 py-12">
+        <header class="text-center mb-10">
+            <h1 class="text-3xl font-bold text-slate-900 mb-2">MHRA formatter for my darling <3</h1>
+            <p class="text-slate-600 font-medium italic">for now: supports DOI and JSTOR links</p>
+        </header>
+
+        <div class="glass rounded-2xl shadow-xl p-6 mb-8 border-t-4 border-indigo-500">
+            <div class="mb-6">
+                <label for="doiInput" class="block text-sm font-semibold text-slate-700 mb-2 uppercase tracking-wide">Enter DOIs, JSTOR, or Links (one per line)</label>
+                <textarea id="doiInput" rows="5" 
+                    placeholder="10.1080/14746689.2019.1601002&#10;https://www.jstor.org/stable/25702983&#10;https://doi.org/10.1086/722938" 
+                    class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all shadow-sm mb-4"></textarea>
+                
+                <div class="flex justify-between items-center">
+                    <p class="text-xs text-slate-500 italic">should detect jstor ids and doi links (like in the preview below)</p>
+                    <button id="generateBtn" class="bg-indigo-600 hover:bg-indigo-700 text-white px-8 py-3 rounded-xl font-bold transition-all flex items-center gap-2 active:scale-95 shadow-lg">
+                        <i class="fas fa-list-check"></i> Format all the links!
+                    </button>
+                </div>
+            </div>
+
+            <!-- Loader -->
+            <div id="loader" class="hidden py-12 text-center">
+                <div class="inline-block animate-spin rounded-full h-10 w-10 border-4 border-indigo-500 border-t-transparent"></div>
+                <p id="loaderText" class="mt-4 text-sm font-medium text-slate-600">Processing citations...</p>
+            </div>
+
+            <!-- Result Section -->
+            <div id="resultSection" class="hidden space-y-8 animate-fade">
+                <div class="p-5 bg-white rounded-xl border border-slate-200 shadow-sm relative">
+                    <div class="flex justify-between items-center mb-4 border-b pb-2">
+                        <span class="text-xs font-bold uppercase tracking-widest text-indigo-700">Compiled Footnotes</span>
+                        <button onclick="copyToClipboard('footnoteList')" class="text-indigo-600 hover:text-indigo-800 text-xs font-bold flex items-center gap-2">
+                            <i class="far fa-copy"></i> COPY LIST
+                        </button>
+                    </div>
+                    <div id="footnoteList" class="mhra-font text-base leading-relaxed text-slate-800 space-y-4"></div>
+                </div>
+
+                <div class="p-5 bg-slate-50 rounded-xl border border-slate-200 shadow-sm">
+                    <div class="flex justify-between items-center mb-4 border-b pb-2">
+                        <span class="text-xs font-bold uppercase tracking-widest text-slate-700">Bibliography (Alphabetical)</span>
+                        <button onclick="copyToClipboard('bibList')" class="text-slate-600 hover:text-slate-800 text-xs font-bold flex items-center gap-2">
+                            <i class="far fa-copy"></i> COPY LIST
+                        </button>
+                    </div>
+                    <div id="bibList" class="mhra-font text-base leading-relaxed text-slate-800 space-y-4"></div>
+                </div>
+            </div>
+
+            <!-- Error Summary -->
+            <div id="errorSection" class="hidden p-4 bg-red-50 text-red-800 rounded-xl border border-red-200 text-sm mt-4 shadow-sm">
+                <p id="errorHeading" class="font-bold mb-2"></p>
+                <ul id="errorList" class="list-disc list-inside opacity-90 font-mono text-xs space-y-1"></ul>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const doiInput = document.getElementById('doiInput');
+        const generateBtn = document.getElementById('generateBtn');
+        const loader = document.getElementById('loader');
+        const loaderText = document.getElementById('loaderText');
+        const resultSection = document.getElementById('resultSection');
+        const footnoteList = document.getElementById('footnoteList');
+        const bibList = document.getElementById('bibList');
+        const errorSection = document.getElementById('errorSection');
+        const errorList = document.getElementById('errorList');
+        const errorHeading = document.getElementById('errorHeading');
+
+        async function fetchMetadata(input) {
+            let cleanDoi = input.replace(/^https?:\/\/doi\.org\//, '').trim();
+            
+            if (cleanDoi.includes('jstor.org/stable/')) {
+                const jstorId = cleanDoi.split('jstor.org/stable/')[1].split('?')[0];
+                cleanDoi = `10.2307/${jstorId}`;
+            }
+
+            if (!cleanDoi) return null;
+            
+            const url = `https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}`;
+            
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(input);
+                const data = await response.json();
+                return data.message;
+            } catch (err) {
+                throw err;
+            }
+        }
+
+        function formatMHRA(item, isBib = false) {
+            const authors = item.author || [];
+            let authorStr = "Anonymous";
+
+            if (authors.length > 0) {
+                if (isBib) {
+                    const first = authors[0];
+                    const firstStr = `${first.family || 'Unknown'}, ${first.given || ''}`.trim();
+                    if (authors.length === 1) {
+                        authorStr = firstStr;
+                    } else if (authors.length === 2) {
+                        authorStr = `${firstStr} and ${authors[1].given || ''} ${authors[1].family || ''}`;
+                    } else {
+                        authorStr = `${firstStr}, and others`;
+                    }
+                } else {
+                    if (authors.length === 1) {
+                        authorStr = `${authors[0].given || ''} ${authors[0].family || ''}`;
+                    } else if (authors.length === 2) {
+                        authorStr = `${authors[0].given || ''} ${authors[0].family || ''} and ${authors[1].given || ''} ${authors[1].family || ''}`;
+                    } else {
+                        authorStr = `${authors[0].given || ''} ${authors[0].family || ''}, and others`;
+                    }
+                }
+            }
+
+            let title = item.title ? item.title[0].trim() : "Untitled";
+            let container = item['container-title'] ? item['container-title'][0] : "";
+            
+            const volume = item.volume || "";
+            const year = item.published ? item.published['date-parts'][0][0] : "n.d.";
+            const page = item.page || "";
+            const publisher = item.publisher || "Publisher Unknown";
+            const location = item.location || ""; 
+
+            let citation = "";
+
+            if (item.type === 'journal-article') {
+                const volPart = volume ? ` ${volume}` : "";
+                const pagePart = page ? `, pp. ${page.replace('-', '–')}` : "";
+                citation = `${authorStr}, ‘${title}’ in <i>${container}</i>,${volPart}(${year})${pagePart}`;
+            } else {
+                const placePart = location ? `${location}: ` : "";
+                citation = `${authorStr}, <i>${title}</i>, (${placePart}${publisher}, ${year})`;
+            }
+
+            citation = citation.trim();
+            if (!citation.endsWith('.')) citation += '.';
+
+            return {
+                html: citation,
+                sortKey: authors.length > 0 ? authors[0].family : "ZZZ"
+            };
+        }
+
+        generateBtn.addEventListener('click', async () => {
+            const lines = doiInput.value.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+            if (lines.length === 0) return;
+
+            errorSection.classList.add('hidden');
+            errorList.innerHTML = '';
+            resultSection.classList.add('hidden');
+            footnoteList.innerHTML = '';
+            bibList.innerHTML = '';
+            loader.classList.remove('hidden');
+
+            const results = [];
+            const errors = [];
+
+            for (let i = 0; i < lines.length; i++) {
+                loaderText.textContent = `Processing ${i + 1} of ${lines.length}...`;
+                try {
+                    const metadata = await fetchMetadata(lines[i]);
+                    if (metadata) {
+                        results.push({
+                            footnote: formatMHRA(metadata, false),
+                            bib: formatMHRA(metadata, true)
+                        });
+                    }
+                } catch (err) {
+                    errors.push(err.message || lines[i]);
+                }
+            }
+
+            if (results.length > 0) {
+                results.forEach(res => {
+                    const div = document.createElement('div');
+                    div.innerHTML = res.footnote.html;
+                    footnoteList.appendChild(div);
+                });
+
+                const sortedBib = [...results].sort((a, b) => a.bib.sortKey.localeCompare(b.bib.sortKey));
+                sortedBib.forEach(res => {
+                    const div = document.createElement('div');
+                    div.innerHTML = res.bib.html;
+                    bibList.appendChild(div);
+                });
+
+                resultSection.classList.remove('hidden');
+            }
+
+            if (errors.length > 0) {
+                const isPlural = errors.length > 1;
+                const errorNoun = isPlural ? "these" : "this one";
+                
+                errorHeading.innerHTML = `<i class="fas fa-exclamation-triangle mr-2"></i> Couldn't find ${errorNoun} :( you'll have to format ${isPlural ? 'them' : 'it'} yourself`;
+                
+                errors.forEach(err => {
+                    const li = document.createElement('li');
+                    li.textContent = err;
+                    errorList.appendChild(li);
+                });
+                errorSection.classList.remove('hidden');
+            }
+
+            loader.classList.add('hidden');
+        });
+
+        function copyToClipboard(elementId) {
+            const container = document.getElementById(elementId);
+            const text = Array.from(container.children).map(c => c.innerText).join('\n\n');
+            const el = document.createElement('textarea');
+            el.value = text;
+            document.body.appendChild(el);
+            el.select();
+            document.execCommand('copy');
+            document.body.removeChild(el);
+            
+            const btn = window.event.currentTarget;
+            const originalHtml = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-check text-green-500"></i> COPIED';
+            setTimeout(() => { btn.innerHTML = originalHtml; }, 2000);
+        }
+    </script>
+</body>
+</html>
